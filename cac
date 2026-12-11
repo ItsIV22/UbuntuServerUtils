@@ -1,0 +1,268 @@
+1. Preparación del entorno en EVE-NG
+
+Iniciar EVE-NG:
+
+Encender la máquina virtual de EVE-NG en VMware.
+
+Abrir el navegador web, ingresar a la IP de EVE-NG e iniciar sesión (por defecto: usuario admin, contraseña eve).
+
+Crear un nuevo laboratorio llamado ASO Cacti.
+
+Añadir acceso a Internet y servidor inicial:
+
+En el lienzo, dar clic derecho -> Network -> seleccionar Management(Cloud0) y guardar.
+
+Dar clic derecho -> Node -> seleccionar la plantilla Linux (imagen ubuntu-server, 2 CPU, 4096 MB RAM).
+
+Conectar la interfaz e0 del nodo Ubuntu Server hacia la nube Management(Cloud0).
+
+Iniciar el nodo Ubuntu Server (Start) y abrir su consola.
+
+2. Instalación de Cacti y dependencias en Ubuntu Server
+
+Verificar conectividad y actualizar el sistema:
+Iniciar sesión en Ubuntu y ejecutar:
+
+ip -br a
+ip route
+ping -c 4 8.8.8.8
+sudo apt update && sudo apt upgrade -y
+
+
+Instalar y habilitar Apache2:
+
+sudo apt install apache2 -y
+sudo systemctl enable --now apache2
+sudo systemctl status apache2
+
+
+Instalar MySQL Server:
+(En la configuración interactiva mysql_secure_installation, presionar Enter para dejar las opciones por defecto).
+
+sudo apt install mysql-server -y
+sudo systemctl enable --now mysql
+sudo systemctl status mysql
+sudo mysql_secure_installation
+
+
+Verificar la versión instalada:
+
+sudo mysql -e "SELECT VERSION();"
+
+
+Instalar PHP y sus módulos requeridos:
+
+sudo apt install php libapache2-mod-php php-mysql php-xml php-ldap php-mbstring php-gd php-gmp php-json php-cli php-snmp -y
+php -v
+
+
+Instalar Cacti:
+
+sudo apt install cacti -y
+
+
+En la ventana de selección de servidor web, elegir apache2.
+
+En la ventana dbconfig-common, seleccionar Yes.
+
+Asignar y confirmar la contraseña de la base de datos para Cacti (ejemplo: admin).
+
+Habilitar módulo rewrite y reiniciar Apache:
+
+sudo a2enmod rewrite
+sudo systemctl restart apache2
+sudo systemctl status apache2
+
+
+Configurar IP estática de la topología en Ubuntu Server:
+Editar el archivo Netplan:
+
+sudo nano /etc/netplan/00-installer-config.yaml
+
+
+Reemplazar el contenido con la siguiente configuración (verifica que el nombre de interfaz sea ens3 o eth0 según ip -br a):
+
+network:
+  version: 2
+  ethernets:
+    ens3:
+      addresses:
+        - 192.168.3.10/24
+      routes:
+        - to: default
+          via: 192.168.3.1
+      nameservers:
+        addresses: [8.8.8.8, 1.1.1.1]
+
+
+Aplicar los cambios y apagar temporalmente el servidor Ubuntu (sudo poweroff) para conectar la topología:
+
+sudo netplan apply
+ip -br a
+
+
+3. Despliegue y configuración de Routers MikroTik
+
+Crear los 4 nodos MikroTik:
+
+En el lienzo de EVE-NG, dar clic derecho -> Node -> buscar MikroTik RouterOS y añadir 4 nodos (mikro1, mikro2, mikro3, mikro4).
+
+Encender los routers uno por uno, ingresar a su consola (usuario admin, contraseña en blanco) y aplicar sus respectivas configuraciones.
+
+Configuración de mikro1:
+
+/system identity set name=mikro1
+/ip dhcp-client add interface=ether1 disabled=no
+/ip address add address=192.168.3.1/24 interface=ether2
+/ip address add address=192.168.0.1/30 interface=ether3
+
+# NAT para dar Internet a toda la topología
+/ip firewall nat add chain=srcnat out-interface=ether1 action=masquerade
+
+# Enrutamiento OSPF (Nota: en RouterOS v7 usar /routing ospf interface-template)
+/routing ospf instance set [find default=yes] router-id=1.1.1.1
+/routing ospf network add network=192.168.3.0/24 area=backbone
+/routing ospf network add network=192.168.0.0/30 area=backbone
+
+# Habilitar SNMP y regla de Firewall para Cacti (192.168.3.10)
+/snmp set enabled=yes contact="Admin ESPE" location="LAN1-Core"
+/snmp community set [find name=public] addresses=192.168.3.10/32 read-access=yes
+/ip firewall filter add chain=input protocol=udp dst-port=161 src-address=192.168.3.10 action=accept place-before=0
+
+
+Configuración de mikro2:
+
+/system identity set name=mikro2
+/ip address add address=192.168.0.2/30 interface=ether1
+/ip address add address=192.168.1.1/30 interface=ether2
+
+# OSPF
+/routing ospf instance set [find default=yes] router-id=2.2.2.2
+/routing ospf network add network=192.168.0.0/30 area=backbone
+/routing ospf network add network=192.168.1.0/30 area=backbone
+
+# SNMP
+/snmp set enabled=yes contact="Admin ESPE" location="Backbone-M2"
+/snmp community set [find name=public] addresses=192.168.3.10/32 read-access=yes
+/ip firewall filter add chain=input protocol=udp dst-port=161 src-address=192.168.3.10 action=accept place-before=0
+
+
+Configuración de mikro3:
+
+/system identity set name=mikro3
+/ip address add address=192.168.1.2/30 interface=ether1
+/ip address add address=192.168.2.1/30 interface=ether2
+/ip address add address=192.168.4.1/24 interface=ether3
+
+# OSPF
+/routing ospf instance set [find default=yes] router-id=3.3.3.3
+/routing ospf network add network=192.168.1.0/30 area=backbone
+/routing ospf network add network=192.168.2.0/30 area=backbone
+/routing ospf network add network=192.168.4.0/24 area=backbone
+
+# SNMP
+/snmp set enabled=yes contact="Admin ESPE" location="LAN2-Dist"
+/snmp community set [find name=public] addresses=192.168.3.10/32 read-access=yes
+/ip firewall filter add chain=input protocol=udp dst-port=161 src-address=192.168.3.10 action=accept place-before=0
+
+
+Configuración de mikro4:
+
+/system identity set name=mikro4
+/ip address add address=192.168.2.2/30 interface=ether1
+/ip address add address=192.168.5.1/24 interface=ether2
+
+# OSPF
+/routing ospf instance set [find default=yes] router-id=4.4.4.4
+/routing ospf network add network=192.168.2.0/30 area=backbone
+/routing ospf network add network=192.168.5.0/24 area=backbone
+
+# SNMP
+/snmp set enabled=yes contact="Admin ESPE" location="LAN3-Edge"
+/snmp community set [find name=public] addresses=192.168.3.10/32 read-access=yes
+/ip firewall filter add chain=input protocol=udp dst-port=161 src-address=192.168.3.10 action=accept place-before=0
+
+
+4. Creación de clientes (Tiny1 y Tiny2) y conexión de topología
+
+Crear nodos clientes (Tiny1 y Tiny2):
+
+Añadir dos nodos Linux (ubuntu-server con 2048 MB de RAM) nombrados Tiny1 y Tiny2.
+
+Interconectar toda la topología (con los nodos apagados):
+
+Nube (Management Cloud0) <-> mikro1 (ether1)
+
+Ubuntu Server Cacti (e0) <-> mikro1 (ether2)
+
+mikro1 (ether3) <-> mikro2 (ether1)
+
+mikro2 (ether2) <-> mikro3 (ether1)
+
+mikro3 (ether3) <-> Tiny1 (e0)
+
+mikro3 (ether2) <-> mikro4 (ether1)
+
+mikro4 (ether2) <-> Tiny2 (e0)
+
+Encender todos los nodos y configurar IP en Tiny1:
+
+sudo ip addr flush dev ens3
+sudo ip addr add 192.168.4.10/24 dev ens3
+sudo ip link set ens3 up
+sudo ip route add default via 192.168.4.1
+
+
+Configurar IP en Tiny2:
+
+sudo ip addr flush dev ens3
+sudo ip addr add 192.168.5.10/24 dev ens3
+sudo ip link set ens3 up
+sudo ip route add default via 192.168.5.1
+
+
+Comprobar conectividad:
+
+Verificar haciendo ping entre Ubuntu Server (192.168.3.10), Tiny1 (192.168.4.10), Tiny2 (192.168.5.10) y hacia 8.8.8.8.
+
+5. Acceso y configuración de monitoreo en Cacti
+
+Obtener IP WAN de mikro1:
+En la consola de mikro1, ejecutar:
+
+/ip address print where interface=ether1
+
+
+(Anotar la IP asignada por DHCP, por ejemplo: 192.168.166.137).
+
+Agregar ruta estática en Windows (Host):
+Abrir CMD como Administrador en Windows y ejecutar (reemplazando la última IP por la obtenida en mikro1):
+
+route add 192.168.3.0 mask 255.255.255.0 192.168.166.137
+
+
+Ingresar a la interfaz web de Cacti:
+
+Abrir el navegador en Windows e ir a: http://192.168.3.10/cacti/
+
+Iniciar sesión con usuario admin y contraseña admin (completar el asistente inicial de instalación web si aparece).
+
+Registrar dispositivos MikroTik en Cacti:
+
+Ir a Consola -> Crear -> Nuevo dispositivo (o Management -> Devices -> Add).
+
+Llenar los datos para cada router:
+
+Descripción: mikro1 (repetir luego para mikro2, mikro3, mikro4).
+
+Nombre de equipo (Hostname/IP): 192.168.3.1 (o la IP respectiva de cada router).
+
+Plantilla de Dispositivo: MikroTik Device.
+
+Versión SNMP: Versión 2.
+
+Comunidad SNMP: public.
+
+Puerto SNMP: 161.
+
+Guardar cambios, hacer clic en Crear gráficos para este dispositivo en la parte superior, seleccionar las métricas/interfaces deseadas y verificar los gráficos en la pestaña Gráficos.
