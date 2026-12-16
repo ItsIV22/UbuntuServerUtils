@@ -8,3 +8,8 @@ docker exec lan1-c1 ip route del default
 docker exec lan1-c1 ip route add default via 10.10.1.254
 docker exec lan1-c2 ip route del default
 docker exec lan1-c2 ip route add default via 10.10.1.254
+
+
+docker exec -it contenedor1 sh
+docker ps -a
+docker network ls
