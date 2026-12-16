@@ -1,9 +1,7 @@
 1. Preparación de las máquinas virtuales
 
 1.1 Configuración de red en VMware
-
 En VMware, abrir Virtual Network Editor, crear la red VMnet2 de tipo Host-only y desactivar su DHCP.
-
 Crear o reutilizar una VM con Ubuntu Server (Servidor) y dos VM con Alpine Linux (Cliente A y Cliente B).
 
 En la configuración de cada VM, ir a Network Adapter -> Custom: Specific virtual network -> seleccionar VMnet2. (Si necesitas descargar paquetes, agrega temporalmente un segundo adaptador NAT).
@@ -41,18 +39,14 @@ ip -br a
 1.4 Instalación de Python 3 y prueba de conectividad
 
 En Ubuntu Server (si no está instalado):
-
 python3 --version
 sudo apt update
 sudo apt install -y python3
 
-
-En cada Alpine Linux (requiere acceso temporal a Internet por NAT si no está instalado):
-
+En cada Nodo ubuntu
 python3 --version
-apk update
-apk add python3
-
+sudo apt update
+sudo apt install -y python3
 
 Verificar conectividad ejecutando desde ambas máquinas cliente y desde el servidor:
 
@@ -68,125 +62,93 @@ Crear el archivo servidor.py en Ubuntu usando nano servidor.py con el siguiente 
 import socket
 import time
 
-HOST = "0.0.0.0"
-PORT = 65432
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind((HOST, PORT))
-    server.listen()
-    print(f"Servidor TCP escuchando en puerto {PORT}")
-    while True:
-        conn, addr = server.accept()
-        with conn:
-            print("Cliente conectado:", addr)
-            data = conn.recv(1024)
-            if data:
-                mensaje = data.decode("utf-8", errors="replace")
-                print("Mensaje recibido:", mensaje)
-                time.sleep(3)
-                conn.sendall(f"Recibido: {mensaje}".encode())
-
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", 65432))
+s.listen()
+print("Servidor listo")
+while True:
+    c, a = s.accept()
+    mensaje = c.recv(1024).decode()
+    print(a, mensaje)
+    time.sleep(3)
+    c.sendall(("Recibido: " + mensaje).encode())
+    c.close()
 
 Ejecutar el servidor y mantener la terminal abierta:
-
 python3 servidor.py
 
 
 3. Actividad 2: Clientes TCP (Alpine Linux)
 
 Crear el archivo cliente.py en ambos Alpine Linux (vi cliente.py o nano cliente.py) con el siguiente código:
-
 import socket
 import time
 
-HOST = "192.168.20.11"
-PORT = 65432
-
-mensaje = input("Mensaje para el servidor: ")
-inicio = time.perf_counter()
+mensaje = input("Mensaje: ")
+inicio = time.time()
 
 try:
-    with socket.create_connection((HOST, PORT), timeout=10) as s:
-        s.sendall(mensaje.encode("utf-8"))
-        respuesta = s.recv(1024).decode("utf-8")
-        print("Respuesta:", respuesta)
-        print(f"Tiempo: {time.perf_counter()-inicio:.2f} s")
-except OSError as error:
-    print("Error de comunicación:", error)
-
+    with socket.create_connection(("192.168.20.11", 65432), timeout=10) as s:
+        s.sendall(mensaje.encode())
+        print(s.recv(1024).decode())
+        print("Tiempo:", round(time.time() - inicio, 2), "s")
+except OSError as e:
+    print("Error:", e)
 
 Ejecutar el cliente en ambas máquinas:
-
 python3 cliente.py
-
 
 Enviar "Hola desde Alpine A" desde el Cliente A y "Hola desde Alpine B" desde el Cliente B. Verificar la recepción en Ubuntu y la respuesta en los clientes.
 
 4. Actividad 3: Observación del tráfico en Wireshark
 
 En Windows, abrir Wireshark (con permisos de administrador/captura) y seleccionar el adaptador VMware Network Adapter VMnet2.
-
 Iniciar la captura antes de ejecutar el cliente.
-
 Aplicar el siguiente filtro de visualización:
 tcp.port == 65432
 
 Ejecutar nuevamente python3 cliente.py desde un Alpine y localizar los paquetes SYN, SYN/ACK, ACK, PSH/ACK y FIN/ACK.
-
 Hacer clic derecho sobre un paquete TCP y seleccionar Follow -> TCP Stream para visualizar el mensaje enviado.
 
 5. Actividad 4: Concurrencia y comparación
 
 Con el servidor secuencial (servidor.py) corriendo, ejecutar python3 cliente.py casi al mismo tiempo desde ambos Alpine y anotar los tiempos de respuesta.
-
 Detener el servidor en Ubuntu presionando Ctrl + C.
-
 Crear el archivo servidor_hilos.py en Ubuntu con el siguiente código:
 
 import socket
-import threading
 import time
+import threading
 
-HOST, PORT = "0.0.0.0", 65432
+def atender(c):
+    mensaje = c.recv(1024).decode()
+    print(mensaje)
+    time.sleep(3)
+    c.sendall(("Recibido: " + mensaje).encode())
+    c.close()
 
-def atender(conn, addr):
-    with conn:
-        print("Conectado:", addr)
-        data = conn.recv(1024)
-        if data:
-            mensaje = data.decode("utf-8", errors="replace")
-            time.sleep(3)
-            conn.sendall(f"Recibido: {mensaje}".encode())
-            print("Atendido:", addr)
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind((HOST, PORT))
-    server.listen()
-    print("Servidor concurrente listo")
-    while True:
-        conn, addr = server.accept()
-        threading.Thread(target=atender, args=(conn, addr), daemon=True).start()
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", 65432))
+s.listen()
+print("Servidor concurrente listo")
+while True:
+    c, a = s.accept()
+    threading.Thread(target=atender, args=(c,)).start()
 
 
 Ejecutar el servidor concurrente:
-
 python3 servidor_hilos.py
-
 
 Lanzar nuevamente las solicitudes desde ambos clientes Alpine casi al mismo tiempo y registrar los nuevos tiempos.
 
 6. Actividad 5: Fallos y análisis
 
 Detener el servidor en Ubuntu (Ctrl + C) y ejecutar python3 cliente.py en un cliente para observar el error de conexión.
-
 En cliente.py, cambiar temporalmente PORT = 65433, iniciar el servidor en Ubuntu y ejecutar el cliente para comprobar el fallo de conexión. Luego restaurar PORT = 65432.
-
 Capturar uno de los intentos fallidos en Wireshark para compararlo con una conexión exitosa.
 
 7. Actividad de transferencia: Reproducción en EVE-NG
-
 Recrear la misma topología (1 Ubuntu Server y 2 Alpine Linux) en EVE-NG.
-
 Configurar las mismas direcciones IP y ejecutar los scripts desde cero (sin reutilizar máquinas preconfiguradas).
