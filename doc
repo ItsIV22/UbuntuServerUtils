@@ -1,0 +1,10 @@
+curl -fsSL https://get.docker.com | sudo sh
+docker pull alpine:latest
+docker network create --subnet=10.10.1.0/24 lan1
+docker run -dit --name lan1-c1 --network lan1 --ip 10.10.1.10 --cap-add=NET_ADMIN alpine sh
+docker run -dit --name router --privileged alpine sh
+proc/sys/net/ipv4/ip_forward
+docker exec lan1-c1 ip route del default
+docker exec lan1-c1 ip route add default via 10.10.1.254
+docker exec lan1-c2 ip route del default
+docker exec lan1-c2 ip route add default via 10.10.1.254
