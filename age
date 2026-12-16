@@ -14,11 +14,9 @@ VM3 (Linux Mint 2 - Nodo 2): 192.168.50.12/24
 (Puedes conectar temporalmente un adaptador NAT para instalar paquetes y luego desconectarlo).
 
 Verificar IP y conectividad en las tres máquinas:
-
 ip -br addr
 ping -c 3 192.168.50.11
 ping -c 3 192.168.50.12
-
 
 
 Verificar/Instalar Python 3 en Ubuntu Server y Linux Mint:
@@ -26,174 +24,93 @@ Verificar/Instalar Python 3 en Ubuntu Server y Linux Mint:
 python3 --version
 sudo apt update && sudo apt install -y python3
 
-
-
-Configurar Firewall (UFW) en ambos Linux Mint para permitir el puerto TCP 5000 desde Ubuntu:
-
-sudo ufw status
-sudo ufw allow from 192.168.50.10 to any port 5000 proto tcp
-
-
-
 2. Creación de los scripts en Python
 
 2.1 En Ubuntu Server (192.168.50.10)
 
 Crear una carpeta de trabajo y dentro de ella crear los siguientes dos archivos:
 
-Archivo tarea_agente.py (Código móvil que viajará a los nodos):
+### Archivo tarea_agente.py (Código móvil que viajará a los nodos):
 
-import json
-import os
-import platform
-import socket
-import sys
+import json, socket, platform, sys
 
-estado = json.load(sys.stdin)
-visitas = estado.setdefault('visitas', [])
-visitas.append({
-    'nodo': socket.gethostname(),
-    'sistema': platform.system(),
-    'version': platform.release(),
-    'paso': len(visitas) + 1
+e = json.load(sys.stdin)
+e["contador"] += 1
+e["visitas"].append({
+    "nodo": socket.gethostname(),
+    "sistema": platform.system(),
+    "version": platform.release(),
+    "paso": e["contador"]
 })
-estado['contador'] = estado.get('contador', 0) + 1
-print(json.dumps(estado, ensure_ascii=False))
+print(json.dumps(e))
 
+### Archivo origen.py (Coordinador que envía código y estado):
 
-
-Archivo origen.py (Coordinador que envía código y estado):
-
-import base64
-import json
-import socket
-import struct
+import socket, json
 from pathlib import Path
 
-NODOS = [('192.168.50.11', 5000), ('192.168.50.12', 5000)]
-MAX_BYTES = 65536
-
-def recibir_exacto(conexion, n):
-    datos = bytearray()
-    while len(datos) < n:
-        bloque = conexion.recv(n - len(datos))
-        if not bloque:
-            raise ConnectionError('Conexión interrumpida')
-        datos.extend(bloque)
-    return bytes(datos)
-
-codigo = Path('tarea_agente.py').read_bytes()
-paquete = {
-    'codigo': base64.b64encode(codigo).decode('ascii'),
-    'estado': {'contador': 0, 'visitas': []}
+p = {
+    "codigo": Path("tarea_agente.py").read_bytes().decode(),
+    "estado": {"contador": 0, "visitas": []}
 }
 
-for ip, puerto in NODOS:
-    print(f'\n[Origen] Enviando código y estado a {ip}:{puerto}')
-    with socket.create_connection((ip, puerto), timeout=5) as conexion:
-        conexion.settimeout(10)
-        datos = json.dumps(paquete).encode('utf-8')
-        conexion.sendall(struct.pack('!I', len(datos)) + datos)
-        
-        tamano = struct.unpack('!I', recibir_exacto(conexion, 4))[0]
-        if tamano > MAX_BYTES:
-            raise ValueError('Respuesta demasiado grande')
-            
-        respuesta = json.loads(recibir_exacto(conexion, tamano).decode('utf-8'))
-        if not respuesta['ok']:
-            raise RuntimeError(f'{ip}: {respuesta["error"]}')
-            
-        paquete['estado'] = respuesta['estado']
-        print(f'[Origen] Contador: {paquete["estado"]["contador"]}')
+for ip in ["192.168.50.11", "192.168.50.12"]:
+    with socket.create_connection((ip, 5000), timeout=10) as s:
+        s.sendall((json.dumps(p) + "\n").encode())
+        r = json.loads(s.makefile("rb").readline(65537))
 
-print('\n[Origen] Resultado final:')
-print(json.dumps(paquete['estado'], indent=2, ensure_ascii=False))
+    if not r["ok"]:
+        raise Exception(r["error"])
+
+    p["estado"] = r["estado"]
+    print("Nodo:", ip, "Contador:", p["estado"]["contador"])
+
+print(json.dumps(p["estado"], indent=2))
 
 
 
 2.2 En ambos Linux Mint (192.168.50.11 y 192.168.50.12)
 
-Archivo nodo_receptor.py (Puedes crearlo directamente en los Mint o crearlo en Ubuntu y transferirlo junto con el hash):
+### Archivo nodo_receptor.py RECEPTORES
 
-import base64
-import hashlib
-import json
-import os
-import socket
-import struct
-import subprocess
-import sys
-import tempfile
+import socket, json, hashlib, subprocess, tempfile
+from pathlib import Path
 
-PUERTO = 5000
-MAX_BYTES = 65536
+hash_ok = Path("hash_autorizado.txt").read_text().split()[0]
 
-def recibir_exacto(conexion, n):
-    datos = bytearray()
-    while len(datos) < n:
-        bloque = conexion.recv(n - len(datos))
-        if not bloque:
-            raise ConnectionError('Conexión interrumpida')
-        datos.extend(bloque)
-    return bytes(datos)
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", 5000))
+s.listen()
+print("Nodo escuchando en puerto 5000")
 
-def recibir(conexion):
-    tamano = struct.unpack('!I', recibir_exacto(conexion, 4))[0]
-    if tamano > MAX_BYTES:
-        raise ValueError('Paquete demasiado grande')
-    return json.loads(recibir_exacto(conexion, tamano).decode('utf-8'))
+while True:
+    c, a = s.accept()
+    with c:
+        try:
+            c.settimeout(10)
+            f = c.makefile("rb")
+            p = json.loads(f.readline(65537))
+            codigo = p["codigo"].encode()
 
-def enviar(conexion, objeto):
-    datos = json.dumps(objeto, ensure_ascii=False).encode('utf-8')
-    conexion.sendall(struct.pack('!I', len(datos)) + datos)
+            if hashlib.sha256(codigo).hexdigest() != hash_ok:
+                raise ValueError("Codigo no autorizado")
 
-def ejecutar(paquete, hash_autorizado):
-    codigo = base64.b64decode(paquete['codigo'], validate=True)
-    huella = hashlib.sha256(codigo).hexdigest()
-    if huella != hash_autorizado:
-        raise ValueError('Código no autorizado: SHA-256 distinto')
-        
-    with tempfile.TemporaryDirectory() as carpeta:
-        ruta = os.path.join(carpeta, 'agente.py')
-        with open(ruta, 'wb') as archivo:
-            archivo.write(codigo)
-            
-        proceso = subprocess.run(
-            [sys.executable, '-I', '-S', ruta],
-            input=json.dumps(paquete['estado']),
-            text=True, capture_output=True, timeout=5, cwd=carpeta,
-            env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
-        )
-        if proceso.returncode != 0:
-            raise RuntimeError(proceso.stderr[:500])
-        return json.loads(proceso.stdout)
+            with tempfile.TemporaryDirectory() as d:
+                ruta = Path(d) / "agente.py"
+                ruta.write_bytes(codigo)
+                r = subprocess.check_output(
+                    ["python3", "-I", "-S", str(ruta)],
+                    input=json.dumps(p["estado"]),
+                    text=True, timeout=5, cwd=d
+                )
 
-def main():
-    with open('hash_autorizado.txt', encoding='utf-8') as archivo:
-        hash_autorizado = archivo.read().strip().split()[0]
-        
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as servidor:
-        servidor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        servidor.bind(('0.0.0.0', PUERTO))
-        servidor.listen(5)
-        print(f'[Nodo] Escuchando TCP {PUERTO}', flush=True)
-        
-        while True:
-            conexion, direccion = servidor.accept()
-            with conexion:
-                try:
-                    paquete = recibir(conexion)
-                    estado = ejecutar(paquete, hash_autorizado)
-                    enviar(conexion, {'ok': True, 'estado': estado})
-                    print(f'[Nodo] Atendido {direccion}; contador={estado["contador"]}', flush=True)
-                except Exception as error:
-                    enviar(conexion, {'ok': False, 'error': str(error)})
-                    print(f'[Nodo] Error: {error}', flush=True)
+            respuesta = {"ok": True, "estado": json.loads(r)}
+        except Exception as e:
+            respuesta = {"ok": False, "error": str(e)}
 
-if __name__ == '__main__':
-    main()
-
-
+        print(respuesta)
+        c.sendall((json.dumps(respuesta) + "\n").encode())
 
 3. Instalación de huellas y ejecución
 
@@ -219,8 +136,6 @@ En la terminal de cada Linux Mint, ubicarse donde están los archivos y ejecutar
 
 python3 nodo_receptor.py
 
-
-
 Resultado esperado: [Nodo] Escuchando TCP 5000
 
 Ejecutar el agente desde Ubuntu Server:
@@ -228,16 +143,10 @@ En la carpeta donde están origen.py y tarea_agente.py, ejecutar:
 
 python3 origen.py
 
-
-
 Resultado esperado: El contador llegará a 2 y mostrará el historial con la información de ambos nodos Linux Mint.
 
 4. Prueba de integridad (Validación SHA-256)
-
 En Ubuntu Server, edita tarea_agente.py y modifica o agrega cualquier línea (por ejemplo, un comentario # prueba). No actualices hash_autorizado.txt.
-
 Ejecuta nuevamente python3 origen.py en Ubuntu.
-
 Verifica que el nodo rechace la ejecución con el error: Código no autorizado: SHA-256 distinto.
-
 Restaura tarea_agente.py a su versión original para dejar todo funcional.
